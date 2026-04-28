@@ -1,0 +1,36 @@
+# Secrets and local configuration
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+*.pfx
+*.p12
+
+# Runtime memory, logs, reports, and generated local state
+.conversation_memory.json
+.bridge-memory/
+.bridge-reports/
+.search-cache/
+*.log
+*.tmp
+
+# Python cache/build artifacts
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+build/
+dist/
+
+# Local backups
+*.bak
+*.bak-*
+*.backup
+feishu_bridge.py.bak-*
+
+# OS/editor noise
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

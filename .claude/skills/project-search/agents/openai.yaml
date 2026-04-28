@@ -1,0 +1,4 @@
+interface:
+  display_name: "Project Search"
+  short_description: "Search local code, config, and logs."
+  default_prompt: "Use $project-search to inspect this workspace and answer with precise file references."

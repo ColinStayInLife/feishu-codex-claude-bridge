@@ -14,6 +14,7 @@ Bridge conversations use shared memory for both Claude Code and Codex:
 
 Bridge stability commands:
 
+- Feishu file attachments are downloaded into `.bridge-reports/attachments/`; extracted TXT/MD/CSV/JSON/PDF/DOCX/XLSX/PPTX text is injected into the agent prompt.
 - `/health` shows process, Claude/Codex, memory, task log, and allowlist status.
 - `/index` refreshes the lightweight project index.
 - `/project` shows the latest project index summary.
@@ -24,6 +25,7 @@ Bridge stability commands:
 - `/diff [id]` shows the task's git snapshot diff.
 - `/rollback [id]` restores tracked git changes to the latest or selected task's before snapshot when the working tree still matches the task's after snapshot.
 - `/cancel [id]` requests cancellation for the latest or selected running task.
+- `/restart` restarts the bridge process and reloads `.env` plus Windows User/Machine environment variables.
 - Local file operations from remote tasks should stay inside `BRIDGE_ALLOWED_DIRS`.
 
 Use the project skills in `.claude/skills/`:

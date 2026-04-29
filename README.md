@@ -32,6 +32,7 @@
 - Node.js 18+
 - Python 3.10+
 - 一个飞书自建应用，启用 Bot 和长连接事件 `im.message.receive_v1`
+- 飞书应用权限需要覆盖消息收发和消息资源读取，用于下载用户发来的文件附件
 - DeepSeek API Key
 - Codex CLI 可用
 
@@ -140,14 +141,23 @@ CODEX_TIMEOUT=600
 ```dotenv
 BRIDGE_TASK_START_NOTICE=auto
 BRIDGE_TASK_START_NOTICE_DELAY=60
+BRIDGE_RESTART_ENABLED=1
+BRIDGE_RESTART_DELAY=3
+BRIDGE_RESTART_RELOAD_WINDOWS_ENV=1
 BRIDGE_ALLOWED_DIRS=D:\your\project\path;D:\feishu-codex-claude-bridge
 BRIDGE_REPORT_DIR=.bridge-reports
 BRIDGE_TASK_LOG_DIR=.bridge-reports\tasks
 BRIDGE_SNAPSHOT_DIR=.bridge-reports\snapshots
 BRIDGE_INDEX_FILE=.bridge-reports\project_index.json
+BRIDGE_ATTACHMENT_ENABLED=1
+BRIDGE_ATTACHMENT_DIR=.bridge-reports\attachments
+BRIDGE_ATTACHMENT_MAX_BYTES=26214400
+BRIDGE_ATTACHMENT_TEXT_MAX_CHARS=20000
 ```
 
 不要把 `.env` 提交到 git。
+
+如果要让 bridge 分析飞书里直接发送的文件，需要在飞书开放平台给应用开通消息读取/发送相关权限。附件下载使用飞书接口 [`GET /open-apis/im/v1/messages/:message_id/resources/:file_key`](https://open.feishu.cn/document/server-docs/im-v1/message/get-2)，官方文档称它用于获取消息中的资源文件，包括音频、视频、图片和文件。
 
 ## 6. 启动
 
@@ -174,9 +184,31 @@ Start-Process -FilePath "python" `
   -RedirectStandardError "D:\feishu-codex-claude-bridge\.bridge-reports\bridge.stderr.log"
 ```
 
+如果 bridge 已经在跑，推荐直接在飞书里发送：
+
+```text
+/restart
+```
+
+如果 bridge 已经挂了，飞书命令收不到，可以在本机运行兜底脚本：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\restart_bridge.ps1
+```
+
+Windows 上也可以直接双击项目根目录的 `restart_bridge.bat`。
+
+Git Bash 里可以运行：
+
+```bash
+bash scripts/restart_bridge.sh
+```
+
 ## 7. 飞书里可用的命令
 
 常用：
+
+直接发送 TXT/MD/CSV/JSON/PDF/DOCX/XLSX/PPTX 文件，可以让 bridge 下载并抽取文本后交给 agent 分析。
 
 ```text
 /health
@@ -190,6 +222,7 @@ Start-Process -FilePath "python" `
 /diff
 /rollback
 /cancel
+/restart
 ```
 
 Codex：
@@ -215,6 +248,7 @@ Codex：
 - `/diff` 默认查看最近任务 diff。
 - `/rollback` 默认回滚最近已完成任务；如果任务结束后你又手动改过文件，bridge 会拒绝回滚，避免覆盖新改动。
 - 任务运行超过 `BRIDGE_TASK_START_NOTICE_DELAY` 秒才会发提醒，默认 60 秒。
+- `/restart` 会重启 bridge 进程，并重新读取 `.env` 和 Windows 用户/系统环境变量。你也可以直接发送“重启 bridge 进程”。
 
 ## 8. 当前项目能力
 
@@ -223,6 +257,7 @@ Codex：
 - `/codex` 直接调用本机 Codex CLI。
 - Claude Code 和 Codex 共享 bridge 记忆。
 - 飞书卡片支持 JSON 2.0，并尽量把 Markdown 表格转为原生表格。
+- 飞书文件附件下载和文本抽取：TXT/MD/CSV/JSON/PDF/DOCX/XLSX/PPTX。
 - 单实例锁，避免多个 bridge 抢消息。
 - 任务状态、日志、取消。
 - 任务前后 git 快照、`/diff`、保守 `/rollback`。
@@ -251,6 +286,30 @@ bridge 已使用 stdin 调用 Claude Code：
 ```
 
 如果这条本地命令正常，但飞书仍乱码，重启 bridge。
+
+### 飞书文件无法读取
+
+先发 `/health`，确认 `Attachment reading: enabled`。如果回复里出现下载失败，通常是飞书应用权限未开通消息资源读取，或文件超过 `BRIDGE_ATTACHMENT_MAX_BYTES`。修改 `.env` 后需要重启 bridge。
+
+PDF 文本抽取依赖 `pypdf`，执行 `pip install -r requirements.txt` 后再重启。图片会被下载并把本地路径放入 prompt；当前 bridge 只做文本抽取，不内置 OCR。
+
+### 改完配置不知道在哪里重启
+
+bridge 正常在线时，在飞书里发 `/restart`。它会短暂离线几秒，然后重新加载 `.env` 和 Windows 用户/系统环境变量。重启后发 `/health` 看新的 pid 和配置。
+
+如果 bridge 已经离线，在项目目录本机运行：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\restart_bridge.ps1
+```
+
+或者直接双击项目根目录的 `restart_bridge.bat`。
+
+如果你用 Git Bash：
+
+```bash
+bash scripts/restart_bridge.sh
+```
 
 ### Codex 失败
 

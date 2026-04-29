@@ -21,6 +21,8 @@ Never commit or share:
 
 The repository `.gitignore` excludes these local files by default. Check `git status --ignored` before publishing if you are unsure.
 
+Feishu file attachments are downloaded under `.bridge-reports/attachments/` when attachment reading is enabled. Treat this directory as private runtime data because it may contain user-uploaded documents.
+
 ## Recommended Local Configuration
 
 Use the smallest practical allowlist:

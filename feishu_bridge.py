@@ -75,6 +75,11 @@ BRIDGE_ALLOWED_DIRS_RAW = os.environ.get(
     os.pathsep.join([str(Path(PROJECT_DIR)), str(BRIDGE_ROOT)]),
 )
 CLAUDE_TIMEOUT = int(os.environ.get("CLAUDE_TIMEOUT", "300"))
+CLAUDE_PERMISSION_MODE = os.environ.get("CLAUDE_PERMISSION_MODE", "").strip()
+CLAUDE_ADD_ALLOWED_DIRS = os.environ.get("CLAUDE_ADD_ALLOWED_DIRS", "1").strip().lower() not in (
+    "0", "false", "no", "off",
+)
+CLAUDE_EXTRA_ARGS = os.environ.get("CLAUDE_EXTRA_ARGS", "").strip()
 OPENAI_API_KEY = os.environ.get("OPENAI_API_KEY", "")
 CODEX_PROVIDER = os.environ.get("CODEX_PROVIDER", "auto").strip().lower()
 CODEX_MODEL = os.environ.get("CODEX_MODEL", "gpt-5.2-codex")
@@ -2349,10 +2354,49 @@ def _run_process(command, timeout, cwd, input_text=None, shell=False, task_id=No
         }
 
 
+def _split_cli_args(value):
+    if not value:
+        return []
+    try:
+        return shlex.split(value, posix=os.name != "nt")
+    except ValueError:
+        return value.split()
+
+
+def _claude_allowed_dirs():
+    result = []
+    seen = set()
+    for path in ALLOWED_DIRS:
+        value = str(path)
+        key = value.lower() if os.name == "nt" else value
+        if key in seen:
+            continue
+        result.append(value)
+        seen.add(key)
+    return result
+
+
+def _claude_command():
+    command = [CLAUDE_EXECUTABLE, "-p", "--input-format", "text"]
+    if CLAUDE_PERMISSION_MODE:
+        command.extend(["--permission-mode", CLAUDE_PERMISSION_MODE])
+    if CLAUDE_EXTRA_ARGS:
+        command.extend(_split_cli_args(CLAUDE_EXTRA_ARGS))
+    if CLAUDE_ADD_ALLOWED_DIRS:
+        allowed_dirs = _claude_allowed_dirs()
+        if allowed_dirs:
+            command.append("--add-dir")
+            command.extend(allowed_dirs)
+    return command
+
+
 def run_claude(prompt, task_id=None):
     try:
+        command = _claude_command()
+        if task_id:
+            task_manager.append_log(task_id, "Claude command: " + " ".join(command))
         result = _run_process(
-            [CLAUDE_EXECUTABLE, "-p", "--input-format", "text"],
+            command,
             input_text=prompt,
             timeout=CLAUDE_TIMEOUT,
             cwd=PROJECT_DIR,
@@ -2777,6 +2821,9 @@ def bridge_health():
         "Single instance lock: enabled",
         f"Feishu credentials: {'configured' if FEISHU_APP_ID and FEISHU_APP_SECRET else 'missing'}",
         f"Claude executable: {CLAUDE_EXECUTABLE} ({'exists' if claude_path.exists() else 'PATH lookup'})",
+        f"Claude permission mode: {CLAUDE_PERMISSION_MODE or 'default'}",
+        f"Claude add allowed dirs: {'yes' if CLAUDE_ADD_ALLOWED_DIRS else 'no'}",
+        f"Claude extra args: {'configured' if CLAUDE_EXTRA_ARGS else 'none'}",
         f"Codex provider: {_selected_codex_provider() or 'not configured'}",
         f"Codex executable: {CODEX_EXECUTABLE} ({'exists' if codex_path.exists() else 'PATH lookup'})",
         f"Project dir: {_path_status(PROJECT_DIR)}",

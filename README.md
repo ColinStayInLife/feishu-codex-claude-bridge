@@ -136,6 +136,21 @@ CODEX_PROVIDER=cli
 CODEX_TIMEOUT=600
 ```
 
+公开默认配置不会绕过 Claude Code 的权限确认。`CLAUDE_ADD_ALLOWED_DIRS=1` 会把 `BRIDGE_ALLOWED_DIRS` 里的目录同步传给 Claude Code 的 `--add-dir`，适合大多数本机开发场景：
+
+```dotenv
+CLAUDE_ADD_ALLOWED_DIRS=1
+```
+
+如果你是在自己的可信电脑上做远程无人值守开发，不希望每次点“允许”，可以显式开启：
+
+```dotenv
+CLAUDE_PERMISSION_MODE=bypassPermissions
+CLAUDE_ADD_ALLOWED_DIRS=1
+```
+
+`bypassPermissions` 会跳过 Claude Code 自身的交互式权限弹窗，所以务必把 `BRIDGE_ALLOWED_DIRS` 控制在最小范围，不要给整盘或用户根目录。
+
 建议保留这些默认项：
 
 ```dotenv
@@ -249,6 +264,7 @@ Codex：
 - `/rollback` 默认回滚最近已完成任务；如果任务结束后你又手动改过文件，bridge 会拒绝回滚，避免覆盖新改动。
 - 任务运行超过 `BRIDGE_TASK_START_NOTICE_DELAY` 秒才会发提醒，默认 60 秒。
 - `/restart` 会重启 bridge 进程，并重新读取 `.env` 和 Windows 用户/系统环境变量。你也可以直接发送“重启 bridge 进程”。
+- Claude Code 默认会同步 `BRIDGE_ALLOWED_DIRS` 到 `--add-dir`；可信私人机器可通过 `CLAUDE_PERMISSION_MODE=bypassPermissions` 开启无人值守模式。
 
 ## 8. 当前项目能力
 
@@ -310,6 +326,23 @@ powershell -ExecutionPolicy Bypass -File .\scripts\restart_bridge.ps1
 ```bash
 bash scripts/restart_bridge.sh
 ```
+
+### Claude Code 要求本机点击允许
+
+公开默认配置保留 Claude Code 自身的权限确认。如果你是在自己的可信电脑上远程使用，先发 `/health`，确认：
+
+```text
+Claude add allowed dirs: yes
+```
+
+然后在 `.env` 里显式开启无人值守模式：
+
+```dotenv
+CLAUDE_PERMISSION_MODE=bypassPermissions
+CLAUDE_ADD_ALLOWED_DIRS=1
+```
+
+发送 `/restart` 后，bridge 调用 Claude Code 时会加上 `--permission-mode bypassPermissions --add-dir <BRIDGE_ALLOWED_DIRS>`，不用在电脑前点“允许”。安全前提是 `BRIDGE_ALLOWED_DIRS` 不要给到整盘、用户根目录或包含大量私密文件的目录。
 
 ### Codex 失败
 

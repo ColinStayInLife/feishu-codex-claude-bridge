@@ -27,6 +27,7 @@ Bridge stability commands:
 - `/cancel [id]` requests cancellation for the latest or selected running task.
 - `/restart` restarts the bridge process and reloads `.env` plus Windows User/Machine environment variables.
 - Local file operations from remote tasks should stay inside `BRIDGE_ALLOWED_DIRS`.
+- Claude Code receives `--add-dir <BRIDGE_ALLOWED_DIRS>` by default. `CLAUDE_PERMISSION_MODE=bypassPermissions` is an explicit trusted-machine opt-in, not a public default.
 
 Use the project skills in `.claude/skills/`:
 

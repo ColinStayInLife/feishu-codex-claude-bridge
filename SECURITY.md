@@ -38,7 +38,9 @@ BRIDGE_ALLOWED_DIRS=C:\
 BRIDGE_ALLOWED_DIRS=C:\Users\YourName
 ```
 
-The bridge injects the allowlist into Claude Code and Codex prompts, but this is still a safety layer, not a hard operating-system sandbox.
+The bridge injects the allowlist into Claude Code and Codex prompts, and passes it to Claude Code through `--add-dir` by default. This is still a safety layer, not a hard operating-system sandbox.
+
+For private trusted machines, users may set `CLAUDE_PERMISSION_MODE=bypassPermissions` so Feishu tasks do not get stuck waiting for a desktop approval click. Do not enable this on shared machines, team bots with broad membership, or broad allowlists.
 
 ## Remote Editing Risks
 

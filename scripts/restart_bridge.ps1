@@ -15,6 +15,25 @@ if (-not (Test-Path -LiteralPath $bridge)) {
 
 New-Item -ItemType Directory -Force -Path $reportDir | Out-Null
 
+foreach ($scope in @('Machine', 'User')) {
+  $vars = [Environment]::GetEnvironmentVariables($scope)
+  foreach ($key in $vars.Keys) {
+    if ([string]::Equals([string]$key, 'Path', [StringComparison]::OrdinalIgnoreCase)) {
+      continue
+    }
+    if ($null -ne $vars[$key]) {
+      Set-Item -Path ('Env:' + $key) -Value ([string]$vars[$key])
+    }
+  }
+}
+
+$machinePath = [Environment]::GetEnvironmentVariable('Path', 'Machine')
+$userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+$pathParts = @($machinePath, $userPath, $env:Path) | Where-Object { $_ }
+if ($pathParts.Count -gt 0) {
+  $env:Path = ($pathParts -join ';')
+}
+
 $processes = Get-CimInstance Win32_Process |
   Where-Object { $_.Name -eq 'python.exe' -and $_.CommandLine -like '*feishu_bridge.py*' }
 

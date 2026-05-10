@@ -1,0 +1,4 @@
+interface:
+  display_name: "Web Search Router"
+  short_description: "Route web and research searches safely."
+  default_prompt: "Use $web-search-router to choose the safest public search path and summarize cited findings."

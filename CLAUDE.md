@@ -16,6 +16,7 @@ Bridge stability commands:
 
 - Feishu file attachments are downloaded into `.bridge-reports/attachments/`; extracted TXT/MD/CSV/JSON/PDF/DOCX/XLSX/PPTX text is injected into the agent prompt.
 - `/health` shows process, Claude/Codex, memory, task log, and allowlist status.
+- `/timeout` shows current Claude/Codex timeout settings.
 - `/index` refreshes the lightweight project index.
 - `/project` shows the latest project index summary.
 - `/find <text>` searches indexed file names and project content.

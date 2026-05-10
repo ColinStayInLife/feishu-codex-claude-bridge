@@ -1,0 +1,4 @@
+interface:
+  display_name: "Search Report"
+  short_description: "Summarize searches into Feishu reports."
+  default_prompt: "Use $search-report to turn long findings into a concise Feishu card and report file."

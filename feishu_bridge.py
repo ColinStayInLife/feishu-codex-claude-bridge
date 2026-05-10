@@ -74,7 +74,7 @@ BRIDGE_ALLOWED_DIRS_RAW = os.environ.get(
     "BRIDGE_ALLOWED_DIRS",
     os.pathsep.join([str(Path(PROJECT_DIR)), str(BRIDGE_ROOT)]),
 )
-CLAUDE_TIMEOUT = int(os.environ.get("CLAUDE_TIMEOUT", "300"))
+CLAUDE_TIMEOUT = int(os.environ.get("CLAUDE_TIMEOUT", "1800"))
 CLAUDE_PERMISSION_MODE = os.environ.get("CLAUDE_PERMISSION_MODE", "").strip()
 CLAUDE_ADD_ALLOWED_DIRS = os.environ.get("CLAUDE_ADD_ALLOWED_DIRS", "1").strip().lower() not in (
     "0", "false", "no", "off",
@@ -1394,6 +1394,376 @@ def add_reaction(message_id, emoji_type):
     if data.get("code") != 0:
         print(f"[REACTION] {emoji_type}: {data}")
 
+# ── Feishu Document API ──────────────────────────────────────────────────
+
+FEISHU_DOC_SCOPES = ["docx:document", "docx:document:readonly"]
+FEISHU_DOC_MAX_BLOCK_BATCH = 50
+
+_DOC_URL_PATTERN = re.compile(
+    r"https?://[a-zA-Z0-9.-]+\.feishu\.cn/(?:docx|docs|wiki)/([A-Za-z0-9]+)(?:\?[^\s]*)?"
+)
+
+
+def _extract_feishu_doc_id(text):
+    """Extract the first Feishu document ID from a message."""
+    match = _DOC_URL_PATTERN.search(str(text or ""))
+    return match.group(1) if match else None
+
+
+def _create_feishu_doc(title, content, folder_token=""):
+    """Create a Feishu document and populate it with content blocks.
+
+    Returns dict with keys: ok, doc_id, doc_url, error
+    """
+    token = get_tenant_token()
+    if not token:
+        return {"ok": False, "error": "Could not get tenant_access_token."}
+
+    # 1. Create the document
+    create_body = {"title": title or "Bridge Reply"}
+    if folder_token:
+        create_body["folder_token"] = folder_token
+
+    resp = requests.post(
+        "https://open.feishu.cn/open-apis/docx/v1/documents",
+        headers={"Authorization": f"Bearer {token}"},
+        json=create_body,
+        timeout=15,
+    )
+    data = resp.json()
+    if data.get("code") != 0:
+        return {"ok": False, "error": f"Create doc failed: code={data.get('code')}, msg={data.get('msg')}"}
+
+    doc_id = data["data"]["document"]["document_id"]
+    doc_url = data["data"]["document"].get("url", f"https://bytedance.feishu.cn/docx/{doc_id}")
+
+    # 2. Convert content to blocks and add in batches
+    blocks = _markdown_to_doc_blocks(content)
+    if not blocks:
+        return {"ok": True, "doc_id": doc_id, "doc_url": doc_url}
+
+    for i in range(0, len(blocks), FEISHU_DOC_MAX_BLOCK_BATCH):
+        batch = blocks[i:i + FEISHU_DOC_MAX_BLOCK_BATCH]
+        resp = requests.post(
+            f"https://open.feishu.cn/open-apis/docx/v1/documents/{doc_id}/blocks/{doc_id}/children",
+            headers={"Authorization": f"Bearer {token}"},
+            json={"children": batch, "index": -1},
+            timeout=15,
+        )
+        batch_data = resp.json()
+        if batch_data.get("code") != 0:
+            print(f"[DOC] block batch insert warning (offset {i}): {batch_data}")
+
+    return {"ok": True, "doc_id": doc_id, "doc_url": doc_url}
+
+
+def _get_feishu_doc_content(doc_id):
+    """Fetch all text content from a Feishu document.
+
+    Returns dict with keys: ok, title, text, error
+    """
+    token = get_tenant_token()
+    if not token:
+        return {"ok": False, "error": "Could not get tenant_access_token."}
+
+    # 1. Get document metadata
+    resp = requests.get(
+        f"https://open.feishu.cn/open-apis/docx/v1/documents/{doc_id}",
+        headers={"Authorization": f"Bearer {token}"},
+        timeout=10,
+    )
+    data = resp.json()
+    if data.get("code") != 0:
+        return {"ok": False, "error": f"Fetch doc failed: code={data.get('code')}, msg={data.get('msg')}"}
+
+    title = data.get("data", {}).get("document", {}).get("title", "")
+
+    # 2. Recursively fetch all blocks starting from root
+    all_blocks = []
+    _collect_doc_blocks(token, doc_id, doc_id, all_blocks)
+
+    # 3. Convert blocks to plain text
+    text_parts = []
+    for block in all_blocks:
+        part = _doc_block_to_text(block)
+        if part:
+            text_parts.append(part)
+
+    return {"ok": True, "title": title, "text": "\n\n".join(text_parts)}
+
+
+def _collect_doc_blocks(token, doc_id, parent_id, result):
+    """Recursively collect all blocks from a document."""
+    page_token = ""
+    while True:
+        params = {"page_size": 50}
+        if page_token:
+            params["page_token"] = page_token
+
+        resp = requests.get(
+            f"https://open.feishu.cn/open-apis/docx/v1/documents/{doc_id}/blocks/{parent_id}/children",
+            headers={"Authorization": f"Bearer {token}"},
+            params=params,
+            timeout=15,
+        )
+        data = resp.json()
+        if data.get("code") != 0:
+            print(f"[DOC] fetch blocks error: {data}")
+            return
+
+        items = data.get("data", {}).get("items", [])
+        result.extend(items)
+
+        # Recurse into block containers (page, list items, etc.)
+        for item in items:
+            block_type = item.get("block_type", 0)
+            if block_type in (1, 4, 5, 9, 10, 12, 24, 25, 26, 27, 28, 29, 30, 31, 32, 34, 35, 36):
+                child_id = item.get("children", [None])[0] if isinstance(item.get("children"), list) else None
+                if not child_id:
+                    child_id = item.get("block_id")
+                if child_id:
+                    _collect_doc_blocks(token, doc_id, child_id, result)
+
+        if not data.get("data", {}).get("has_more"):
+            break
+        page_token = data["data"].get("page_token", "")
+
+
+def _doc_block_to_text(block):
+    """Convert a single Feishu doc block to plain text."""
+    block_type = block.get("block_type", 0)
+
+    if block_type in (2, 3, 4, 5, 6, 7, 8, 9, 10, 11):  # text, h1-h9
+        return _extract_block_text(block.get("text", {}))
+
+    if block_type == 12:  # bullet list
+        items = block.get("bullet", {}).get("elements", [])
+        return "\n".join(f"- {_extract_text_element(item)}" for item in items)
+
+    if block_type == 13:  # ordered list
+        items = block.get("ordered", {}).get("elements", [])
+        return "\n".join(f"{i+1}. {_extract_text_element(item)}" for i, item in enumerate(items))
+
+    if block_type == 14:  # code
+        code_block = block.get("code", {})
+        lang = code_block.get("style", {}).get("language", 1)
+        text = _extract_block_text(code_block.get("text", {}))
+        lang_names = {1: "plain", 2: "python", 3: "javascript", 4: "go", 5: "java", 6: "c", 7: "html", 8: "css", 9: "sql"}
+        return f"```{lang_names.get(lang, '')}\n{text}\n```"
+
+    if block_type == 21:  # divider
+        return "---"
+
+    # Table (block_type 22) - simplified
+    if block_type == 22:
+        return _doc_table_to_text(block)
+
+    # Default: try to extract text
+    return _extract_block_text(block.get("text", {}))
+
+
+def _extract_block_text(text_block):
+    if not isinstance(text_block, dict):
+        return str(text_block or "")
+    elements = text_block.get("elements", [])
+    return "".join(_extract_text_element(e) for e in elements)
+
+
+def _extract_text_element(element):
+    if not isinstance(element, dict):
+        return str(element or "")
+    text_run = element.get("text_run", {})
+    if text_run:
+        return text_run.get("content", "")
+    mention_user = element.get("mention_user", {})
+    if mention_user:
+        return f"@{mention_user.get('name', '')}"
+    mention_doc = element.get("mention_doc", {})
+    if mention_doc:
+        return mention_doc.get("title", "")
+    return ""
+
+
+def _doc_table_to_text(block):
+    table_data = block.get("table", {})
+    rows = []
+    for row_idx, row_block in enumerate(table_data.get("rows", [])):
+        cells = []
+        for cell in (row_block.get("cells", []) or []):
+            cells.append(_extract_block_text(cell.get("text", {})))
+        rows.append("| " + " | ".join(cells) + " |")
+        if row_idx == 0:
+            rows.append("|" + "|".join("---" for _ in cells) + "|")
+    return "\n".join(rows)
+
+
+def _markdown_to_doc_blocks(text):
+    """Convert markdown text to Feishu document block structure.
+
+    Returns a list of block dicts suitable for the create children API.
+    """
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    lines = text.split("\n")
+    blocks = []
+    i = 0
+
+    while i < len(lines):
+        line = lines[i]
+
+        # Code blocks
+        if line.strip().startswith("```"):
+            lang = line.strip()[3:].strip()
+            code_lines = []
+            i += 1
+            while i < len(lines) and not lines[i].strip().startswith("```"):
+                code_lines.append(lines[i])
+                i += 1
+            i += 1  # skip closing ```
+            code_text = "\n".join(code_lines)
+            blocks.append(_make_code_block(code_text, lang))
+            continue
+
+        # Divider
+        if re.match(r"^(---|\*\*\*|___)\s*$", line.strip()):
+            blocks.append({"block_type": 21})  # divider
+            i += 1
+            continue
+
+        # Heading
+        heading_match = re.match(r"^(#{1,9})\s+(.*)", line)
+        if heading_match:
+            level = min(len(heading_match.group(1)), 9)
+            content = heading_match.group(2).strip()
+            blocks.append(_make_heading_block(content, level))
+            i += 1
+            continue
+
+        # Bullet list - collect consecutive items
+        if re.match(r"^[\s]*[-*+]\s+", line):
+            items = []
+            while i < len(lines) and re.match(r"^[\s]*[-*+]\s+", lines[i]):
+                item_text = re.sub(r"^[\s]*[-*+]\s+", "", lines[i]).strip()
+                items.append(item_text)
+                i += 1
+            for item_text in items:
+                blocks.append({"block_type": 12, "bullet": _make_text_elements(item_text)})
+            continue
+
+        # Ordered list
+        if re.match(r"^[\s]*\d+[.)]\s+", line):
+            items = []
+            while i < len(lines) and re.match(r"^[\s]*\d+[.)]\s+", lines[i]):
+                item_text = re.sub(r"^[\s]*\d+[.)]\s+", "", lines[i]).strip()
+                items.append(item_text)
+                i += 1
+            for item_text in items:
+                blocks.append({"block_type": 13, "ordered": _make_text_elements(item_text)})
+            continue
+
+        # Table
+        if re.match(r"^\|.+\|$", line.strip()) and i + 1 < len(lines):
+            # Check if the next line is a separator
+            if re.match(r"^\|[\s\-:|]+\|$", lines[i + 1].strip()):
+                blocks.append(_make_table_block(lines, i))
+                # Find end of table
+                while i < len(lines) and re.match(r"^\|.+\|$", lines[i].strip()):
+                    i += 1
+                continue
+
+        # Blank line
+        if not line.strip():
+            i += 1
+            continue
+
+        # Default: paragraph
+        blocks.append(_make_paragraph_block(line.strip()))
+        i += 1
+
+    return blocks
+
+
+def _make_text_elements(content):
+    """Create a text structure for list items."""
+    return {
+        "elements": [
+            {"text_run": {"content": content}}
+        ]
+    }
+
+
+def _make_paragraph_block(text):
+    return {
+        "block_type": 2,
+        "text": {
+            "elements": [{"text_run": {"content": text}}]
+        },
+    }
+
+
+def _make_heading_block(text, level):
+    # block_type 3 = heading1, 4 = heading2, ..., 11 = heading9
+    block_type = min(2 + level, 11)
+    return {
+        "block_type": block_type,
+        f"heading{level}": {
+            "elements": [{"text_run": {"content": text}}]
+        },
+    }
+
+
+def _make_code_block(text, language=""):
+    lang_map = {
+        "": 1, "plain": 1, "python": 2, "py": 2,
+        "javascript": 3, "js": 3, "go": 4,
+        "java": 5, "c": 6, "cpp": 6, "c++": 6,
+        "html": 7, "css": 8, "sql": 9,
+        "bash": 1, "sh": 1, "shell": 1,
+    }
+    lang_code = lang_map.get(language.lower(), 1)
+    return {
+        "block_type": 14,
+        "code": {
+            "elements": [
+                {"text_run": {"content": text}}
+            ],
+            "style": {"language": lang_code},
+        },
+    }
+
+
+def _make_table_block(lines, start_idx):
+    """Convert markdown table lines to a Feishu table block."""
+    rows = []
+    i = start_idx
+    while i < len(lines) and re.match(r"^\|.+\|$", lines[i].strip()):
+        line = lines[i].strip()
+        if re.match(r"^\|[\s\-:|]+\|$", line):
+            i += 1
+            continue  # skip separator
+        cells = [c.strip() for c in line.split("|")[1:-1]]
+        table_cells = []
+        for cell in cells:
+            table_cells.append({
+                "text": {
+                    "elements": [{"text_run": {"content": cell}}]
+                }
+            })
+        rows.append({
+            "cells": table_cells,
+        })
+        i += 1
+
+    return {
+        "block_type": 22,
+        "table": {
+            "property": {
+                "column_size": max(len(r.get("cells", [])) for r in rows) if rows else 1,
+            },
+            "rows": rows,
+        },
+    }
+
+
 # ── Feishu Attachments ──────────────────────────────────────────────────
 ATTACHMENT_MESSAGE_TYPES = {"file", "image", "media", "audio"}
 TEXT_ATTACHMENT_EXTENSIONS = {
@@ -1863,6 +2233,33 @@ def _compose_latest_user_text(base_text, attachment_prompt):
     return "\n\n".join(parts).strip()
 
 
+def _enrich_with_doc_content(text):
+    """Detect Feishu doc URLs in text and append their content."""
+    doc_id = _extract_feishu_doc_id(text)
+    if not doc_id:
+        return text
+
+    print(f"[DOC] Fetching document {doc_id} from user message...")
+    doc = _get_feishu_doc_content(doc_id)
+    if not doc["ok"]:
+        print(f"[DOC] Failed to fetch doc {doc_id}: {doc['error']}")
+        return text
+
+    doc_title = doc.get("title", "Untitled")
+    doc_text = doc.get("text", "")
+    max_chars = 15000
+    if len(doc_text) > max_chars:
+        doc_text = doc_text[:max_chars] + "\n...(doc content truncated)"
+
+    lines = [text.strip(), "", "=" * 40, ""]
+    lines.append(f"=== Content from Feishu Doc: {doc_title} ===")
+    lines.append("")
+    lines.append(doc_text)
+    lines.append("")
+    lines.append(f"=== End of Feishu Doc: {doc_title} ===")
+    return "\n".join(lines)
+
+
 # ── Card Reply ──────────────────────────────────────────────────────────
 def _plain_text_reply(open_id, text):
     """Send a plain text message without going through Claude."""
@@ -1880,6 +2277,26 @@ def _plain_text_reply(open_id, text):
     data = resp.json()
     if data.get("code") != 0:
         print(f"[REPLY] plain text failed: {data}")
+
+def _strip_markdown_tables(text):
+    """Remove markdown table blocks from text, keeping surrounding content."""
+    import re
+    lines = text.split("\n")
+    out = []
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        if re.match(r"^\|.+\|$", line.strip()) and i + 1 < len(lines):
+            if re.match(r"^\|[\s\-:|]+\|$", lines[i + 1].strip()):
+                # Skip the header row, separator, and all body rows
+                i += 2
+                while i < len(lines) and re.match(r"^\|.+\|$", lines[i].strip()):
+                    i += 1
+                continue
+        out.append(line)
+        i += 1
+    return "\n".join(out)
+
 
 def _format_tables(text):
     """Convert markdown tables to aligned code blocks (lark_md has no table support)."""
@@ -2185,13 +2602,33 @@ def _build_reply_card(title, text, native_tables=True):
 
 
 def reply_card(open_id, text, title="Claude Code"):
-    """Send all replies as Feishu interactive cards."""
+    """Send all replies as Feishu interactive cards.
+
+    Long replies (over ARCHIVE_TEXT_THRESHOLD) are auto-published as Feishu docs.
+    """
+    DOC_THRESHOLD = 15000
     token = get_tenant_token()
     if not token:
         return
 
-    if len(text) > 15000:
-        text = text[:15000] + "\n\n...(truncated)"
+    full_text = text
+    doc_url = None
+
+    if len(text) > DOC_THRESHOLD:
+        print(f"[REPLY] text {len(text)} chars, auto-publishing as Feishu doc...")
+        doc_result = _create_feishu_doc(title, text)
+        if doc_result["ok"]:
+            doc_url = doc_result["doc_url"]
+            text = text[:2000] + "\n\n---\n" + chr(0x1F4C4) + " Full reply published as Feishu doc:\n" + doc_url
+        else:
+            print(f"[REPLY] auto-doc failed: {doc_result['error']}")
+            text = text[:DOC_THRESHOLD] + "\n\n...(truncated)"
+
+    # Save for /doc command
+    _last_replies[open_id] = {"title": title, "text": full_text, "agent": title}
+
+    if len(text) > DOC_THRESHOLD:
+        text = text[:DOC_THRESHOLD] + "\n\n...(truncated)"
 
     card = _build_reply_card(title, text, native_tables=True)
     content = json.dumps(card)
@@ -2390,6 +2827,25 @@ def _claude_command():
     return command
 
 
+def _timeout_message(agent, timeout_seconds, detail=""):
+    minutes = timeout_seconds / 60
+    if minutes >= 1:
+        duration = f"{timeout_seconds}s (~{minutes:.0f} min)"
+    else:
+        duration = f"{timeout_seconds}s"
+    env_var = "CLAUDE_TIMEOUT" if agent == "Claude Code" else f"{agent.upper().replace(' ', '_')}_TIMEOUT"
+    lines = [
+        f"{agent} timed out after {duration}.",
+        "For large code or PDF/report analysis tasks, increase the timeout in .env and restart the bridge:",
+        f"{env_var}={max(timeout_seconds * 2, 1800)}",
+        "",
+        "You can use /cancel while a long task is running, and /logs after it finishes.",
+    ]
+    if detail:
+        lines.extend(["", "Partial output before timeout:", _truncate_output(detail, 3000)])
+    return "\n".join(lines)
+
+
 def run_claude(prompt, task_id=None):
     try:
         command = _claude_command()
@@ -2405,7 +2861,8 @@ def run_claude(prompt, task_id=None):
         if result["cancelled"]:
             return "Task canceled by /cancel."
         if result["timed_out"]:
-            return "Claude Code timed out. Please simplify your request."
+            detail = (result["stdout"] or result["stderr"] or "").strip()
+            return _timeout_message("Claude Code", CLAUDE_TIMEOUT, detail=detail)
         output = (result["stdout"] or "").strip() or (result["stderr"] or "").strip()
         if not output:
             return f"Claude Code returned empty (exit={result['returncode']})"
@@ -2516,7 +2973,7 @@ def _run_codex_api(prompt, task_id=None):
             return f"Codex API returned no text.{suffix}"
         return _truncate_output(output, CODEX_MAX_OUTPUT_CHARS)
     except requests.Timeout:
-        return "Codex API timed out. Try a smaller request or increase CODEX_TIMEOUT."
+        return _timeout_message("Codex", CODEX_TIMEOUT)
     except Exception as e:
         return f"Codex API error: {e}"
 
@@ -2553,7 +3010,8 @@ def _run_codex_cli(prompt, task_id=None):
         if result["cancelled"]:
             return "Task canceled by /cancel."
         if result["timed_out"]:
-            return "Codex CLI timed out. Try a smaller request or increase CODEX_TIMEOUT."
+            detail = (result["stdout"] or result["stderr"] or "").strip()
+            return _timeout_message("Codex", CODEX_TIMEOUT, detail=detail)
 
         stdout = (result["stdout"] or "").strip()
         stderr = (result["stderr"] or "").strip()
@@ -2821,10 +3279,12 @@ def bridge_health():
         "Single instance lock: enabled",
         f"Feishu credentials: {'configured' if FEISHU_APP_ID and FEISHU_APP_SECRET else 'missing'}",
         f"Claude executable: {CLAUDE_EXECUTABLE} ({'exists' if claude_path.exists() else 'PATH lookup'})",
+        f"Claude timeout: {CLAUDE_TIMEOUT}s",
         f"Claude permission mode: {CLAUDE_PERMISSION_MODE or 'default'}",
         f"Claude add allowed dirs: {'yes' if CLAUDE_ADD_ALLOWED_DIRS else 'no'}",
         f"Claude extra args: {'configured' if CLAUDE_EXTRA_ARGS else 'none'}",
         f"Codex provider: {_selected_codex_provider() or 'not configured'}",
+        f"Codex timeout: {CODEX_TIMEOUT}s",
         f"Codex executable: {CODEX_EXECUTABLE} ({'exists' if codex_path.exists() else 'PATH lookup'})",
         f"Project dir: {_path_status(PROJECT_DIR)}",
         f"Memory dir: {MEMORY_DIR}",
@@ -2845,13 +3305,55 @@ def bridge_health():
     return "\n".join(lines)
 
 
+# Cache last reply per user for /doc command
+_last_replies = {}  # open_id -> {"title": ..., "text": ..., "agent": ...}
+
+
 def handle_command(text, open_id):
     """Handle built-in commands. Returns (handled, reply_text)."""
     stripped = text.strip()
     cmd = stripped.lower()
 
+    if cmd in ("/txt", "/text") or cmd.startswith(("/txt ", "/text ")):
+        last = _last_replies.get(open_id)
+        if not last:
+            return True, "No recent reply to show as text."
+        text = last["text"]
+        # Strip markdown tables: remove entire table blocks
+        text = _strip_markdown_tables(text)
+        # Remove card-specific formatting hints but keep the content readable
+        text = text.replace("\r\n", "\n").replace("\r", "\n")
+        agent = last.get("agent", "Bridge")
+        header = f"[{agent}]\n{'-' * 40}\n"
+        maximum = 7800 - len(header)
+        if len(text) > maximum:
+            text = text[:maximum] + "\n\n...(truncated)"
+        return True, header + text
+
+    if cmd in ("/doc", "/document") or cmd.startswith(("/doc ", "/document ")):
+        target = stripped[len("/doc "):].strip() if cmd.startswith("/doc ") else ""
+        if cmd.startswith("/document "):
+            target = stripped[len("/document "):].strip()
+        last = _last_replies.get(open_id)
+        if not last:
+            return True, "No recent reply to publish as document."
+        title = target or last.get("title", "Bridge Reply")
+        doc_result = _create_feishu_doc(title, last["text"])
+        if doc_result["ok"]:
+            agent = last.get("agent", "Bridge")
+            return True, f"[{agent}] Published as Feishu doc:\n{doc_result['doc_url']}"
+        return True, f"Failed to create Feishu doc: {doc_result['error']}"
+
     if cmd == "/health":
         return True, bridge_health()
+
+    if cmd == "/timeout":
+        return True, "\n".join([
+            "Bridge timeouts:",
+            f"Claude timeout: {CLAUDE_TIMEOUT}s",
+            f"Codex timeout: {CODEX_TIMEOUT}s",
+            "Change CLAUDE_TIMEOUT or CODEX_TIMEOUT in .env, then send /restart.",
+        ])
 
     if cmd == "/index":
         return True, project_index.summary(auto_refresh=True)
@@ -2957,9 +3459,13 @@ def handle_command(text, open_id):
         lines = [
             "Available commands:",
             "  Send a Feishu file attachment to analyze extracted text",
+            "  Send a Feishu doc link to fetch and analyze its content",
             "  /codex <task> - Send a task directly to Codex",
             "  /codex-status - Show Codex configuration status",
+            "  /doc [title]  - Publish latest reply as a Feishu document",
+            "  /txt          - Show latest reply as plain text (no tables)",
             "  /health      - Show bridge health",
+            "  /timeout     - Show Claude/Codex timeout settings",
             "  /restart     - Restart this bridge process",
             "  /index       - Refresh project index",
             "  /project     - Show project index summary",
@@ -2978,7 +3484,6 @@ def handle_command(text, open_id):
             "  /status       - Show session info",
             "  /help         - Show this message",
         ]
-        lines = lines[:24]
         return True, "\n".join(lines)
 
     return False, ""
@@ -3043,6 +3548,9 @@ def on_message(event: P2ImMessageReceiveV1):
             if not text:
                 _plain_text_reply(open_id, f"Unsupported or empty Feishu message type: {message_type}")
                 return
+
+            # Fetch Feishu doc content if user sent a doc link
+            text = _enrich_with_doc_content(text)
 
             memory_user_text = base_text
             if message_type in ATTACHMENT_MESSAGE_TYPES:

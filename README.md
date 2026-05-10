@@ -33,6 +33,7 @@
 - Python 3.10+
 - 一个飞书自建应用，启用 Bot 和长连接事件 `im.message.receive_v1`
 - 飞书应用权限需要覆盖消息收发和消息资源读取，用于下载用户发来的文件附件
+- 如需飞书文档功能（长回复自动转在线文档、`/doc` 命令、读取飞书文档内容），还需开通 `docx:document` 和 `docx:document:readonly` 权限
 - DeepSeek API Key
 - Codex CLI 可用
 
@@ -133,7 +134,8 @@ FEISHU_APP_SECRET=xxxxxxxxxxxxxxxxxxxxxxxxxx
 CLAUDE_PROJECT_DIR=D:\your\project\path
 
 CODEX_PROVIDER=cli
-CODEX_TIMEOUT=600
+CLAUDE_TIMEOUT=1800
+CODEX_TIMEOUT=1800
 ```
 
 公开默认配置不会绕过 Claude Code 的权限确认。`CLAUDE_ADD_ALLOWED_DIRS=1` 会把 `BRIDGE_ALLOWED_DIRS` 里的目录同步传给 Claude Code 的 `--add-dir`，适合大多数本机开发场景：
@@ -225,8 +227,11 @@ bash scripts/restart_bridge.sh
 
 直接发送 TXT/MD/CSV/JSON/PDF/DOCX/XLSX/PPTX 文件，可以让 bridge 下载并抽取文本后交给 agent 分析。
 
+直接发送飞书文档链接（如 `https://bytedance.feishu.cn/docx/xxx`），bridge 会自动获取文档全文并注入对话上下文。
+
 ```text
 /health
+/timeout
 /index
 /project
 /find <关键词>
@@ -238,7 +243,17 @@ bash scripts/restart_bridge.sh
 /rollback
 /cancel
 /restart
+/doc [标题]
+/txt
 ```
+
+文档：
+
+- `/doc` 把最近一次 Claude/Codex 回复发布成飞书在线文档，方便分享和归档。
+- `/doc <标题>` 同上，但自定义文档标题。
+- `/txt` 把最近一次回复以纯文本形式输出（非飞书卡片），自动去除表格，方便直接复制粘贴。
+
+当 Claude/Codex 回复超过约 15000 字符时，bridge 会自动创建飞书文档并发送文档链接，避免卡片截断。
 
 Codex：
 
@@ -262,6 +277,7 @@ Codex：
 - `/logs` 默认查看最近任务日志。
 - `/diff` 默认查看最近任务 diff。
 - `/rollback` 默认回滚最近已完成任务；如果任务结束后你又手动改过文件，bridge 会拒绝回滚，避免覆盖新改动。
+- `/timeout` 查看 Claude/Codex 当前超时设置。
 - 任务运行超过 `BRIDGE_TASK_START_NOTICE_DELAY` 秒才会发提醒，默认 60 秒。
 - `/restart` 会重启 bridge 进程，并重新读取 `.env` 和 Windows 用户/系统环境变量。你也可以直接发送“重启 bridge 进程”。
 - Claude Code 默认会同步 `BRIDGE_ALLOWED_DIRS` 到 `--add-dir`；可信私人机器可通过 `CLAUDE_PERMISSION_MODE=bypassPermissions` 开启无人值守模式。
@@ -273,6 +289,8 @@ Codex：
 - `/codex` 直接调用本机 Codex CLI。
 - Claude Code 和 Codex 共享 bridge 记忆。
 - 飞书卡片支持 JSON 2.0，并尽量把 Markdown 表格转为原生表格。
+- 飞书文档支持：长回复自动转在线文档、`/doc` 命令发布文档、识别飞书文档链接并获取全文。
+- `/txt` 纯文本输出（去除表格），方便复制粘贴。
 - 飞书文件附件下载和文本抽取：TXT/MD/CSV/JSON/PDF/DOCX/XLSX/PPTX。
 - 单实例锁，避免多个 bridge 抢消息。
 - 任务状态、日志、取消。
@@ -344,6 +362,17 @@ CLAUDE_ADD_ALLOWED_DIRS=1
 
 发送 `/restart` 后，bridge 调用 Claude Code 时会加上 `--permission-mode bypassPermissions --add-dir <BRIDGE_ALLOWED_DIRS>`，不用在电脑前点“允许”。安全前提是 `BRIDGE_ALLOWED_DIRS` 不要给到整盘、用户根目录或包含大量私密文件的目录。
 
+### Claude Code timed out
+
+默认 `CLAUDE_TIMEOUT=1800`，适合较长的代码修改或报告分析。若任务仍超时，在 `.env` 里提高：
+
+```dotenv
+CLAUDE_TIMEOUT=3600
+CODEX_TIMEOUT=3600
+```
+
+然后发送 `/restart`。运行中可以用 `/cancel` 停止；结束后可用 `/logs` 看任务日志。飞书里发 `/timeout` 可以查看当前生效值。
+
 ### Codex 失败
 
 检查：
@@ -354,6 +383,17 @@ codex --version
 ```
 
 如果 Codex CLI 显示 usage limit，这不是 bridge 错误，等待额度恢复或切换 API 配置。
+
+### 飞书文档功能不可用
+
+`/doc` 或长文本自动转文档失败，通常是飞书应用未开通文档权限。在飞书开放平台应用后台 → 添加应用能力 → 搜索 "Doc" 或 "DocX"，添加：
+
+- `docx:document`（创建和编辑文档）
+- `docx:document:readonly`（读取文档内容）
+
+开通后发送 `/restart` 重新加载配置。
+
+发送飞书文档链接无反应，检查链接格式是否为 `https://xxx.feishu.cn/docx/xxx`，其他格式暂不支持。也可确认 `/health` 输出中各项状态正常。
 
 ### 回滚失败
 

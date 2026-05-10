@@ -1,0 +1,4 @@
+interface:
+  display_name: "Feishu Search"
+  short_description: "Search Feishu docs, chats, and tables."
+  default_prompt: "Use $feishu-search to find and summarize the requested Feishu or Lark workspace content."

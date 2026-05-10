@@ -34,17 +34,30 @@ if ($pathParts.Count -gt 0) {
   $env:Path = ($pathParts -join ';')
 }
 
+function Stop-ProcessTree {
+  param([int]$ProcessId)
+
+  $children = Get-CimInstance Win32_Process |
+    Where-Object { $_.ParentProcessId -eq $ProcessId }
+
+  foreach ($child in $children) {
+    Stop-ProcessTree -ProcessId $child.ProcessId
+  }
+
+  Stop-Process -Id $ProcessId -Force -ErrorAction SilentlyContinue
+}
+
 $processes = Get-CimInstance Win32_Process |
   Where-Object { $_.Name -eq 'python.exe' -and $_.CommandLine -like '*feishu_bridge.py*' }
 
 foreach ($process in $processes) {
-  Stop-Process -Id $process.ProcessId -Force
+  Stop-ProcessTree -ProcessId $process.ProcessId
 }
 
 Start-Sleep -Seconds 1
 
 $started = Start-Process -FilePath 'python' `
-  -ArgumentList @('-u', $bridge) `
+  -ArgumentList @('-u', ('"{0}"' -f $bridge)) `
   -WorkingDirectory $BridgeRoot `
   -WindowStyle Hidden `
   -RedirectStandardOutput $stdout `
